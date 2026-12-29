@@ -485,6 +485,49 @@ Options:
           will listen to and print also the messages sent by its own user. By
           default messages from oneself are not printed
 
+      --download-media [<DOWNLOAD_DIRECTORY>]
+          Download media files while listening. Details:: If set and listening,
+          then the program will download received media files (e.g. image,
+          audio, video, text, PDF files). By default, media will be downloaded
+          to this directory: "./media/". You can overwrite the default with
+          your preferred directory. If the directory does not exist it will be
+          created, but its parent directory must exist. Existing files are not
+          overwritten, a number is added to the file name instead. If media is
+          encrypted it will be decrypted and stored decrypted. This option
+          requires '--listen' or '--tail'. Your own files are only downloaded
+          if '--listen-self' is set. By default media files will not be
+          downloaded. See also '--download-media-name'. Do not confuse
+          --download-media with --media-download
+
+      --download-media-name <METHOD>
+          Specify the method to derive the media filename. Details:: This
+          argument is optional and requires '--download-media'. Currently four
+          choices are offered: 'source', 'clean', 'eventid', and 'time'.
+          'source' means the value specified by the source (sender) will be
+          used. If the sender, i.e. source, specifies a value that is not a
+          valid filename, or that contains a directory, then a failure will
+          occur and the media file will not be saved. 'clean' means that all
+          unusual characters in the name provided by the source will be
+          replaced by an underscore to create a valid file name. 'eventid'
+          means that the name provided by the source will be ignored and the
+          event-id will be used instead. 'time' means that the name provided by
+          the source will be ignored and the current time at the receiver will
+          be used instead. As an example, if the source/sender provided
+          'image(1)!.jpg' as name for a given media file then 'source' will
+          store the media using filename 'image(1)!.jpg', 'clean' will store it
+          as 'image_1__.jpg', 'eventid' as something like
+          '$rsad57dafs57asfag45gsFjdTXW1dsfroBiO2IsidKk', and 'time' as
+          something like '20231012_152234_266600'
+          (YYYYMMDD_HHMMSS_MICROSECONDS). If not specified this value defaults
+          to 'clean'
+
+          Possible values:
+          - source:  Source: Use the file name provided by the sender
+          - clean:   Clean: Use the file name provided by the sender with
+            unusual characters replaced, default
+          - eventid: Event Id: Use the event id
+          - time:    Time: Use the current time at the receiver
+
       --whoami
           Print your user name. Details:: Print the user id used by
           "matrix-commander-rs" (itself). One can get this information also by

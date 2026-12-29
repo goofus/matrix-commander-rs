@@ -67,6 +67,7 @@ use matrix_sdk::{
 };
 
 /// Declare the items used from main.rs
+use crate::download::{DownloadOutcome, MediaDownloader};
 use crate::{Error, Output};
 
 /// Utility function to handle RoomRedactionEvent events.
@@ -109,7 +110,8 @@ fn handle_roomredactionevent(ev: &RoomRedactionEvent, context: &Ctx<EvHandlerCon
 }
 
 /// Lower-level utility function to handle originalsyncmessagelikeevent
-fn handle_originalsyncmessagelikeevent(
+async fn handle_originalsyncmessagelikeevent(
+    client: &Client,
     ev: &OriginalSyncMessageLikeEvent<RoomMessageEventContent>,
     room_id: &OwnedRoomId,
     context: &Ctx<EvHandlerContext>,
@@ -124,6 +126,11 @@ fn handle_originalsyncmessagelikeevent(
         ev.event_id,
     );
     if context.whoami != ev.sender || context.listen_self {
+        let download = match context.downloader.download(client, ev).await {
+            DownloadOutcome::NotApplicable => String::new(),
+            DownloadOutcome::Saved(path) => format!(", downloaded to {:?}", path),
+            DownloadOutcome::Failed => ", download failed".to_owned(),
+        };
         // The compiler knows that it is RoomMessageEventContent, because it comes from room::messages()
         // print_type_of(&originalmessagelikeevent.content); // ruma_common::events::room::message::RoomMessageEventContent
         match ev.content.msgtype.to_owned() {
@@ -152,8 +159,8 @@ fn handle_originalsyncmessagelikeevent(
                     ..
                 } = filemessageeventcontent;
                 println!(
-                    "Message: type File: body {:?}, room {:?}, sender {:?}, event id {:?}, filename {:?}, source {:?}, info {:?}",
-                    body, room_id, ev.sender, ev.event_id, filename, source, info,
+                    "Message: type File: body {:?}, room {:?}, sender {:?}, event id {:?}, filename {:?}, source {:?}, info {:?}{}",
+                    body, room_id, ev.sender, ev.event_id, filename, source, info, download,
                 );
             }
             MessageType::Image(imagemessageeventcontent) => {
@@ -162,8 +169,8 @@ fn handle_originalsyncmessagelikeevent(
                     body, source, info, ..
                 } = imagemessageeventcontent;
                 println!(
-                    "Message: type Image: body {:?}, room {:?}, sender {:?}, event id {:?}, source {:?}, info {:?}",
-                    body, room_id, ev.sender, ev.event_id, source, info,
+                    "Message: type Image: body {:?}, room {:?}, sender {:?}, event id {:?}, source {:?}, info {:?}{}",
+                    body, room_id, ev.sender, ev.event_id, source, info, download,
                 );
             }
             MessageType::Audio(audiomessageeventcontent) => {
@@ -172,8 +179,8 @@ fn handle_originalsyncmessagelikeevent(
                     body, source, info, ..
                 } = audiomessageeventcontent;
                 println!(
-                    "Message: type Audio: body {:?}, room {:?}, sender {:?}, event id {:?}, source {:?}, info {:?}",
-                    body, room_id, ev.sender, ev.event_id, source, info,
+                    "Message: type Audio: body {:?}, room {:?}, sender {:?}, event id {:?}, source {:?}, info {:?}{}",
+                    body, room_id, ev.sender, ev.event_id, source, info, download,
                 );
             }
             MessageType::Video(videomessageeventcontent) => {
@@ -182,8 +189,8 @@ fn handle_originalsyncmessagelikeevent(
                     body, source, info, ..
                 } = videomessageeventcontent;
                 println!(
-                    "Message: type Video: body {:?}, room {:?}, sender {:?}, event id {:?}, source {:?}, info {:?}",
-                    body, room_id, ev.sender, ev.event_id, source, info,
+                    "Message: type Video: body {:?}, room {:?}, sender {:?}, event id {:?}, source {:?}, info {:?}{}",
+                    body, room_id, ev.sender, ev.event_id, source, info, download,
                 );
             }
             MessageType::Notice(noticemessageeventcontent) => {
@@ -423,11 +430,10 @@ async fn handle_originalsyncroomencryptedevent(
 }
 
 /// Utility function to handle SyncRoomMessageEvent events.
-// None of the args can be borrowed because this function is passed into a spawned process.
 async fn handle_syncroommessageevent(
     ev: SyncRoomMessageEvent,
     room: Room,
-    _client: Client,
+    client: Client,
     context: Ctx<EvHandlerContext>,
 ) {
     debug!("Received a message for event SyncRoomMessageEvent {:?}", ev);
@@ -438,6 +444,10 @@ async fn handle_syncroommessageevent(
     match ev {
         SyncMessageLikeEvent::Original(originalmessagelikeevent) => {
             if !context.output.is_text() {
+                let download = context
+                    .downloader
+                    .download(&client, &originalmessagelikeevent)
+                    .await;
                 // Serialize it to a JSON string.
                 let j = match serde_json::to_string(&originalmessagelikeevent.content) {
                     Ok(jsonstr) => {
@@ -456,6 +466,13 @@ async fn handle_syncroommessageevent(
                         );
                         s.insert_str(s.len() - 1, ",\"room_id\":\"\"");
                         s.insert_str(s.len() - 2, room.room_id().as_str());
+                        // not part of the Matrix Specification
+                        if let (DownloadOutcome::Saved(path), Output::Json | Output::JsonMax) =
+                            (download, context.output)
+                        {
+                            let path = json::stringify(path.to_string_lossy().as_ref());
+                            s.insert_str(s.len() - 1, &format!(",\"downloaded_file\":{path}"));
+                        }
                         s
                     }
                     Err(e) => e.to_string(),
@@ -464,10 +481,12 @@ async fn handle_syncroommessageevent(
                 return;
             }
             handle_originalsyncmessagelikeevent(
+                &client,
                 &originalmessagelikeevent,
                 &RoomId::parse(room.room_id()).unwrap(),
                 &context,
-            );
+            )
+            .await;
         }
         _ => {
             debug!(
@@ -484,6 +503,7 @@ struct EvHandlerContext {
     whoami: OwnedUserId,
     listen_self: bool,
     output: Output,
+    downloader: MediaDownloader,
 }
 
 /// Listen to all rooms once. Then continue.
@@ -492,6 +512,7 @@ pub(crate) async fn listen_once(
     listen_self: bool, // listen to my own messages?
     whoami: OwnedUserId,
     output: Output,
+    downloader: MediaDownloader,
 ) -> Result<(), Error> {
     info!(
         "mclient::listen_once(): listen_self {}, room {}",
@@ -502,6 +523,7 @@ pub(crate) async fn listen_once(
         whoami,
         listen_self,
         output,
+        downloader: downloader.clone(),
     };
 
     client.add_event_handler_context(context.clone());
@@ -509,7 +531,9 @@ pub(crate) async fn listen_once(
     // Todo: print events nicely and filter by --listen-self
     client.add_event_handler(|ev: SyncRoomMessageEvent, room: Room,
         client: Client, context: Ctx<EvHandlerContext>| async move {
-        tokio::spawn(handle_syncroommessageevent(ev, room, client, context));
+        // Not spawned: the sync waits for its handlers, so that downloads are complete
+        // before the program ends.
+        handle_syncroommessageevent(ev, room, client, context).await;
     });
 
     client.add_event_handler(
@@ -560,7 +584,7 @@ pub(crate) async fn listen_once(
     let settings = SyncSettings::default();
 
     client.sync_once(settings).await?;
-    Ok(())
+    downloader.result()
 }
 
 /// Listen to all rooms forever. Stay in the event loop.
@@ -569,6 +593,7 @@ pub(crate) async fn listen_forever(
     listen_self: bool, // listen to my own messages?
     whoami: OwnedUserId,
     output: Output,
+    downloader: MediaDownloader,
 ) -> Result<(), Error> {
     info!(
         "mclient::listen_forever(): listen_self {}, room {}",
@@ -579,6 +604,7 @@ pub(crate) async fn listen_forever(
         whoami,
         listen_self,
         output,
+        downloader: downloader.clone(),
     };
 
     client.add_event_handler_context(context.clone());
@@ -586,7 +612,9 @@ pub(crate) async fn listen_forever(
     // Todo: print events nicely and filter by --listen-self
     client.add_event_handler(
         |ev: SyncRoomMessageEvent, room: Room, client: Client, context: Ctx<EvHandlerContext>| async move {
-        tokio::spawn(handle_syncroommessageevent(ev, room, client, context));
+        // Not spawned: the sync waits for its handlers, so that downloads are complete
+        // before the program ends.
+        handle_syncroommessageevent(ev, room, client, context).await;
     });
 
     client.add_event_handler(
@@ -655,6 +683,7 @@ pub(crate) async fn listen_tail(
     listen_self: bool,       // listen to my own messages?
     whoami: OwnedUserId,
     output: Output,
+    downloader: MediaDownloader,
 ) -> Result<(), Error> {
     info!(
         "mclient::listen_tail(): listen_self {}, roomnames {:?}",
@@ -710,6 +739,7 @@ pub(crate) async fn listen_tail(
         whoami: whoami.clone(),
         listen_self,
         output,
+        downloader: downloader.clone(),
     };
     let ctx = Ctx(context);
 
@@ -790,10 +820,12 @@ pub(crate) async fn listen_tail(
                                             originalmessagelikeevent,
                                         );
                                     handle_originalsyncmessagelikeevent(
+                                        client,
                                         &originalsyncmessagelikeevent,
                                         &room_id,
                                         &ctx,
-                                    );
+                                    )
+                                    .await;
                                 }
                                 MessageLikeEvent::Redacted(redactedmessagelikeevent) => {
                                     let RedactedMessageLikeEvent {
@@ -877,7 +909,7 @@ pub(crate) async fn listen_tail(
     if err_count != 0 {
         Err(Error::NotImplementedYet)
     } else {
-        Ok(())
+        downloader.result()
     }
 }
 
@@ -890,6 +922,7 @@ pub(crate) async fn listen_all(
     listen_self: bool,       // listen to my own messages?
     whoami: OwnedUserId,
     output: Output,
+    downloader: MediaDownloader,
 ) -> Result<(), Error> {
     if roomnames.is_empty() {
         return Err(Error::MissingRoom);
@@ -903,13 +936,16 @@ pub(crate) async fn listen_all(
         whoami,
         listen_self,
         output,
+        downloader: downloader.clone(),
     };
 
     client.add_event_handler_context(context.clone());
 
     // Todo: print events nicely and filter by --listen-self
     client.add_event_handler(|ev: SyncRoomMessageEvent, room: Room, client: Client, context: Ctx<EvHandlerContext>| async move {
-        tokio::spawn(handle_syncroommessageevent(ev, room, client, context));
+        // Not spawned: the sync waits for its handlers, so that downloads are complete
+        // before the program ends.
+        handle_syncroommessageevent(ev, room, client, context).await;
     });
 
     // this seems identical to SyncRoomMessageEvent and hence a duplicate
@@ -1022,6 +1058,6 @@ pub(crate) async fn listen_all(
     if err_count != 0 {
         Err(Error::ListenFailed)
     } else {
-        Ok(())
+        downloader.result()
     }
 }

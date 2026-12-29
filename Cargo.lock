@@ -2017,6 +2017,7 @@ dependencies = [
 name = "matrix-commander"
 version = "0.14.0"
 dependencies = [
+ "chrono",
  "clap",
  "colored",
  "directories",

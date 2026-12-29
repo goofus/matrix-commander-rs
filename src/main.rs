@@ -90,6 +90,9 @@ use crate::mclient::{
 };
 
 // import matrix-sdk Client related code related to receiving messages and listening
+mod download;
+use crate::download::{prepare_directory, MediaDownloader};
+
 mod listen;
 use crate::listen::{listen_all, listen_forever, listen_once, listen_tail};
 
@@ -591,6 +594,21 @@ impl fmt::Display for Listen {
         // or, alternatively:
         // fmt::Debug::fmt(self, f)
     }
+}
+
+/// Enumerator used for --download-media-name option
+#[derive(Clone, Debug, Copy, PartialEq, Default, ValueEnum)]
+pub enum DownloadMediaName {
+    /// Source: Use the file name provided by the sender
+    Source,
+    /// Clean: Use the file name provided by the sender with unusual characters replaced, default
+    #[default]
+    Clean,
+    /// Event Id: Use the event id
+    #[value(name = "eventid")]
+    EventId,
+    /// Time: Use the current time at the receiver
+    Time,
 }
 
 /// Enumerator used for --log-level option
@@ -1330,6 +1348,54 @@ pub struct Args {
     #[arg(short = 'y', long)]
     listen_self: bool,
 
+    /// Download media files while listening.
+    /// Details::
+    /// If set and listening, then the program will download
+    /// received media files (e.g. image, audio, video, text,
+    /// PDF files). By default, media will be downloaded to
+    /// this directory: "./media/". You can overwrite the
+    /// default with your preferred directory. If the directory
+    /// does not exist it will be created, but its parent
+    /// directory must exist. Existing files are not
+    /// overwritten, a number is added to the file name
+    /// instead. If media is encrypted it will be decrypted
+    /// and stored decrypted. This option requires '--listen'
+    /// or '--tail'. Your own files are only downloaded if
+    /// '--listen-self' is set. By default media files will not
+    /// be downloaded. See also '--download-media-name'.
+    /// Do not confuse --download-media with --media-download.
+    #[arg(long, value_name = "DOWNLOAD_DIRECTORY",
+        num_args(0..=1), default_missing_value = "./media/", )]
+    download_media: Option<PathBuf>,
+
+    /// Specify the method to derive the media filename.
+    /// Details::
+    /// This argument is optional and requires
+    /// '--download-media'. Currently four choices are
+    /// offered: 'source', 'clean', 'eventid', and 'time'.
+    /// 'source' means the value specified by the source
+    /// (sender) will be used. If the sender, i.e. source,
+    /// specifies a value that is not a valid filename, or that
+    /// contains a directory, then a failure will occur and the
+    /// media file will not be saved. 'clean' means that all
+    /// unusual characters in the name provided by the source
+    /// will be replaced by an underscore to create a valid
+    /// file name. 'eventid' means that the name provided by
+    /// the source will be ignored and the event-id will be
+    /// used instead. 'time' means that the name provided by
+    /// the source will be ignored and the current time at the
+    /// receiver will be used instead. As an example, if the
+    /// source/sender provided 'image(1)!.jpg' as name for a
+    /// given media file then 'source' will store the media
+    /// using filename 'image(1)!.jpg', 'clean' will store it
+    /// as 'image_1__.jpg', 'eventid' as something like
+    /// '$rsad57dafs57asfag45gsFjdTXW1dsfroBiO2IsidKk', and
+    /// 'time' as something like '20231012_152234_266600'
+    /// (YYYYMMDD_HHMMSS_MICROSECONDS). If not specified this
+    /// value defaults to 'clean'.
+    #[arg(long, value_enum, value_name = "METHOD", ignore_case = true)]
+    download_media_name: Option<DownloadMediaName>,
+
     /// Print your user name.
     /// Details::
     /// Print the user id used by "matrix-commander-rs" (itself).
@@ -2044,6 +2110,8 @@ impl Args {
             listen: Listen::Never,
             tail: 0u64,
             listen_self: false,
+            download_media: None,
+            download_media_name: None,
             whoami: false,
             output: Output::Text,
             get_room_info: Vec::new(),
@@ -3112,17 +3180,61 @@ pub(crate) async fn cli_media_mxc_to_http(ap: &Args) -> Result<(), Error> {
     .await // returning
 }
 
+/// Check the --download-media and --download-media-name CLI arguments
+/// and create the download directory if necessary
+fn check_download_media(ap: &Args) -> Result<(), Error> {
+    let Some(dir) = &ap.download_media else {
+        return if ap.download_media_name.is_some() {
+            Err(Error::UnsupportedCliParameter(
+                "--download-media-name requires --download-media",
+            ))
+        } else {
+            Ok(())
+        };
+    };
+    if ap.listen.is_never() && ap.tail == 0 {
+        return Err(Error::UnsupportedCliParameter(
+            "--download-media requires --listen or --tail",
+        ));
+    }
+    prepare_directory(dir).map_err(|e| {
+        error!("Cannot use {:?} as media download directory: {}", dir, e);
+        Error::IO(e)
+    })
+}
+
+/// Create the media downloader as specified by --download-media and --download-media-name
+fn media_downloader(ap: &Args) -> MediaDownloader {
+    MediaDownloader::new(
+        ap.download_media.clone(),
+        ap.download_media_name.unwrap_or_default(),
+    )
+}
+
 /// Handle the --listen once CLI argument
 pub(crate) async fn cli_listen_once(client: &Client, ap: &Args) -> Result<(), Error> {
     info!("Listen Once chosen.");
-    listen_once(client, ap.listen_self, crate::whoami(ap), ap.output).await // returning
+    listen_once(
+        client,
+        ap.listen_self,
+        crate::whoami(ap),
+        ap.output,
+        media_downloader(ap),
+    )
+    .await // returning
 }
 
 /// Handle the --listen forever CLI argument
 pub(crate) async fn cli_listen_forever(client: &Client, ap: &Args) -> Result<(), Error> {
     info!("Listen Forever chosen.");
-    listen_forever(client, ap.listen_self, crate::whoami(ap), ap.output).await
-    // returning
+    listen_forever(
+        client,
+        ap.listen_self,
+        crate::whoami(ap),
+        ap.output,
+        media_downloader(ap),
+    )
+    .await // returning
 }
 
 /// Handle the --listen tail CLI argument
@@ -3135,6 +3247,7 @@ pub(crate) async fn cli_listen_tail(client: &Client, ap: &Args) -> Result<(), Er
         ap.listen_self,
         crate::whoami(ap),
         ap.output,
+        media_downloader(ap),
     )
     .await // returning
 }
@@ -3148,6 +3261,7 @@ pub(crate) async fn cli_listen_all(client: &Client, ap: &Args) -> Result<(), Err
         ap.listen_self,
         crate::whoami(ap),
         ap.output,
+        media_downloader(ap),
     )
     .await // returning
 }
@@ -3582,6 +3696,8 @@ async fn main() -> Result<(), Error> {
     debug!("listen option is {:?}", ap.listen);
     debug!("tail option is {:?}", ap.tail);
     debug!("listen-self flag is {:?}", ap.listen_self);
+    debug!("download-media option is {:?}", ap.download_media);
+    debug!("download-media-name option is {:?}", ap.download_media_name);
     debug!("whoami flag is {:?}", ap.whoami);
     debug!("output option is {:?}", ap.output);
     debug!("get-room-info option is {:?}", ap.get_room_info);
@@ -3652,6 +3768,11 @@ async fn main() -> Result<(), Error> {
         crate::readme().await;
         return Ok(());
     };
+
+    if let Err(e) = check_download_media(&ap) {
+        error!("Error: {}", e);
+        return Err(e);
+    }
 
     // -m not used but data being piped into stdin?
     if ap.message.is_empty() && !stdin().is_terminal() {
@@ -4453,8 +4574,39 @@ mod tests {
         .unwrap();
         let rooms = vec!["test".to_string()];
         let whoami = OwnedUserId::try_from("@alice:example.org").unwrap();
-        let result = aw!(listen_all(&client, &rooms, false, whoami, Output::Text));
+        let result = aw!(listen_all(
+            &client,
+            &rooms,
+            false,
+            whoami,
+            Output::Text,
+            media_downloader(&Args::default()),
+        ));
         assert!(matches!(result, Err(Error::InvalidRoom)));
+    }
+
+    #[test]
+    fn test_download_media_arguments() {
+        let parse = |args: &[&str]| {
+            Args::try_parse_from([&["matrix-commander-rs"], args].concat()).unwrap()
+        };
+        assert!(parse(&["--tail", "1"]).download_media.is_none());
+        let args = parse(&["--download-media", "--tail", "1"]);
+        assert_eq!(args.download_media, Some(PathBuf::from("./media/")));
+        let args = parse(&[
+            "--download-media",
+            "foo",
+            "--download-media-name",
+            "eventid",
+        ]);
+        assert_eq!(args.download_media, Some(PathBuf::from("foo")));
+        assert_eq!(args.download_media_name, Some(DownloadMediaName::EventId));
+
+        // must fail before the directory is created
+        assert!(check_download_media(&args).is_err());
+        assert!(!Path::new("foo").exists());
+        let args = parse(&["--tail", "1", "--download-media-name", "time"]);
+        assert!(check_download_media(&args).is_err());
     }
 
     #[test]

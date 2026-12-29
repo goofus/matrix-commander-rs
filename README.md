@@ -44,6 +44,7 @@ Safe!
 - Sending one or multiple text message to one or multiple rooms
 - Listening for new and incoming messages on one or multiple rooms
 - Getting and printing old messages
+- Downloading received media files while listening
 - Listing devices
 - Creating, leaving and forgetting rooms
 - Kicking, banning, etc. on rooms
@@ -69,7 +70,6 @@ Safe!
   - add --proxy (see Python documentation)
   - add --nossl (see Python documentation)
   - add --event (see Python documentation and JSON config file in Python repo)
-  - add --download-media (see Python documentation)
   - add other features found in the Python version to the Rust version
   - ...
 

@@ -35,6 +35,8 @@ Options:
   -l, --listen <LISTEN_TYPE>
       --tail <TAIL>
   -y, --listen-self
+      --download-media [<DOWNLOAD_DIRECTORY>]
+      --download-media-name <METHOD>
       --whoami
   -o, --output <OUTPUT_FORMAT>
       --file-name [<FILE_NAME>...]

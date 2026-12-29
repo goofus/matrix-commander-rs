@@ -82,6 +82,10 @@ Options:
           Get the last messages.
   -y, --listen-self
           Get your own messages.
+      --download-media [<DOWNLOAD_DIRECTORY>]
+          Download media files while listening.
+      --download-media-name <METHOD>
+          Specify the method to derive the media filename.
       --whoami
           Print your user name.
   -o, --output <OUTPUT_FORMAT>
